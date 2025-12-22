@@ -1,6 +1,6 @@
-import psycopg2
 import os
 import asyncio
+import sqlite3
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, FSInputFile
@@ -9,18 +9,60 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 import logging
 
-# Настройка логирования для отладки
+# Настройка логирования
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# === ТОКЕН ИЗ ПЕРЕМЕННЫХ ОКРУЖЕНИЯ ===
-BOT_TOKEN = os.environ.get('BOT_TOKEN')
-DATABASE_URL = os.environ.get('DATABASE_URL')
+# === ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ ===
+BOT_TOKEN = os.environ['BOT_TOKEN']  # Обязательное значение
 
-if not BOT_TOKEN:
-    raise ValueError("BOT_TOKEN не установлен в переменных окружения")
-if not DATABASE_URL:
-    raise ValueError("DATABASE_URL не установлен в переменных окружения")
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher(storage=MemoryStorage())
+
+# Определяем состояния FSM
+class UserStates(StatesGroup):
+    waiting_start = State()
+    playing = State()
+    fake_roulette = State()
+    completed = State()
+
+# Настройка базы данных (SQLite для Railway)
+def init_db():
+    try:
+        conn = sqlite3.connect('quest.db')
+        cursor = conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS users (
+                user_id INTEGER PRIMARY KEY,
+                current_level INTEGER DEFAULT 0,
+                completed BOOLEAN DEFAULT 0,
+                hints_used TEXT DEFAULT ''
+            )
+        ''')
+        conn.commit()
+        cursor.close()
+        conn.close()
+        print("✅ SQLite база данных создана/обновлена")
+    except Exception as e:
+        logger.error(f"❌ Ошибка при создании базы данных: {e}")
+        raise
+
+# Функция для сброса прогресса пользователя
+def reset_user_progress(user_id):
+    try:
+        conn = sqlite3.connect('quest.db')
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE users SET current_level = 0, completed = 0, hints_used = '' WHERE user_id = ?",
+            (user_id,)
+        )
+        conn.commit()
+        cursor.close()
+        conn.close()
+        print(f"🔄 Прогресс пользователя {user_id} сброшен")
+    except Exception as e:
+        logger.error(f"❌ Ошибка при сбросе прогресса: {e}")
+        raise
 
 # Задания с поддержкой разных типов контента и подсказок
 QUESTIONS = [
@@ -78,7 +120,7 @@ QUESTIONS = [
         "hint": "\n\n💡 Подсказка: Ответ вида: АИИССГ"
     },
     {
-        "text": "Отлично, теперь товарищ майор знает, кого нужно спасти!\n\n🎅 ДЕВЯТОЕ ЗАДАНИЕ:\n\nОказывается, некоторые из эльфов были в сексуальном рабстве у Дедушки..\nРассекреченные кадры Эпштейна показывают, чьи попки постардали.",
+        "text": "Отлично, теперь товарищ майор знает, кого нужно спасти!\n\n❄️ ДЕВЯТОЕ ЗАДАНИЕ:\n\nОказывается, некоторые из эльфов были в сексуальном рабстве у Дедушки..\nРассекреченные кадры Эпштейна показывают, чьи попки постардали.",
         "answer": "ИАССА",
         "photo": "pop.jpg",
         "type": "spoiler_photo",
@@ -87,6 +129,7 @@ QUESTIONS = [
     {
         "text": "Бессовесный ты пидиди!>\n\n🎅 ДЕСЯТОЕ ЗАДАНИЕ:\n\nПоследнее задание поищи в пинг-понг комнате.\nНайди два шарика с цифрами и соедени их, чтобы получить ответ.",
         "answer": "26",
+        "type": "text",  # Добавлено отсутствующее поле type
         "hint": "\n\n💡 Подсказка: Епт найди 2 шарика и введи ответ"
     },
     {
@@ -97,61 +140,6 @@ QUESTIONS = [
     }
 ]
 
-
-# Настройка базы данных
-def init_db():
-    try:
-        conn = psycopg2.connect(DATABASE_URL, sslmode='require')
-        cursor = conn.cursor()
-
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS users (
-                user_id BIGINT PRIMARY KEY,
-                current_level INTEGER DEFAULT 0,
-                completed BOOLEAN DEFAULT FALSE,
-                hints_used TEXT DEFAULT ''
-            )
-        ''')
-
-        conn.commit()
-        cursor.close()
-        conn.close()
-        print("✅ PostgreSQL база данных создана/обновлена")
-    except Exception as e:
-        logger.error(f"❌ Ошибка при создании базы данных: {e}")
-        raise
-
-
-# Функция для сброса прогресса пользователя
-def reset_user_progress(user_id):
-    try:
-        conn = psycopg2.connect(DATABASE_URL, sslmode='require')
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE users SET current_level = 0, completed = FALSE, hints_used = '' WHERE user_id = %s",
-            (user_id,)
-        )
-        conn.commit()
-        cursor.close()
-        conn.close()
-        print(f"🔄 Прогресс пользователя {user_id} сброшен")
-    except Exception as e:
-        logger.error(f"❌ Ошибка при сбросе прогресса: {e}")
-        raise
-
-
-bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher(storage=MemoryStorage())
-
-
-# Определяем состояния FSM
-class UserStates(StatesGroup):
-    waiting_start = State()
-    playing = State()
-    fake_roulette = State()  # Переименовано для ясности
-    completed = State()
-
-
 # Функции создания клавиатур для разных состояний
 def get_start_keyboard():
     """Клавиатура для начального состояния"""
@@ -159,7 +147,6 @@ def get_start_keyboard():
         keyboard=[[KeyboardButton(text="🎮 Начать квест")]],
         resize_keyboard=True
     )
-
 
 def get_game_keyboard():
     """Клавиатура во время игры"""
@@ -170,7 +157,6 @@ def get_game_keyboard():
         ],
         resize_keyboard=True
     )
-
 
 def get_fake_roulette_keyboard():
     """Клавиатура для фальшивой рулетки"""
@@ -183,7 +169,6 @@ def get_fake_roulette_keyboard():
         resize_keyboard=True
     )
 
-
 def get_completed_keyboard():
     """Клавиатура после завершения игры"""
     return ReplyKeyboardMarkup(
@@ -193,7 +178,6 @@ def get_completed_keyboard():
         ],
         resize_keyboard=True
     )
-
 
 def get_continue_keyboard():
     """Клавиатура для продолжения незавершенного квеста"""
@@ -205,25 +189,27 @@ def get_continue_keyboard():
         resize_keyboard=True
     )
 
-
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
 
     try:
-        conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+        conn = sqlite3.connect('quest.db')
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM users WHERE user_id = %s", (user_id,))
+        cursor.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
         user = cursor.fetchone()
 
         if not user:
-            cursor.execute("INSERT INTO users (user_id) VALUES (%s)", (user_id,))
+            cursor.execute("INSERT INTO users (user_id) VALUES (?)", (user_id,))
             conn.commit()
-            cursor.execute("SELECT current_level, completed FROM users WHERE user_id = %s", (user_id,))
-            current_level, completed = cursor.fetchone()
+            cursor.execute("SELECT current_level, completed FROM users WHERE user_id = ?", (user_id,))
+            row = cursor.fetchone()
+            current_level, completed = row[0], row[1] if row else (0, 0)
         else:
-            cursor.execute("SELECT current_level, completed FROM users WHERE user_id = %s", (user_id,))
-            current_level, completed = cursor.fetchone()
+            cursor.execute("SELECT current_level, completed FROM users WHERE user_id = ?", (user_id,))
+            row = cursor.fetchone()
+            current_level = row[0] if row else 0
+            completed = row[1] if row else 0
 
         cursor.close()
         conn.close()
@@ -247,7 +233,7 @@ async def cmd_start(message: types.Message, state: FSMContext):
                 "🎄Короче, Меченый, я тебя спас и в благородство играть не буду: выполнишь для меня пару заданий — и мы в расчёте🎄\n\n"
                 "🎄Я пытался сделать игру максимально смешной и интересной, поэтому СЛЕДИ ЗА СЮЖЕТОМ, ЧИТАЙ И ИГРАЙ ВНИМАТЕЛЬНО!🎄\n\n"
                 "🎄Самый быстрый и смышленный получит приз!🎄\n\n"
-                "🎄Тебя ждет 7 увлекательных заданий, чтобы добраться до финального подарка.🎄\n\n"
+                "🎄Тебя ждет 10 увлекательных заданий, чтобы добраться до финального подарка.🎄\n\n"
                 "🎄Готов проверить свои силы?🎄",
                 reply_markup=get_start_keyboard()
             )
@@ -256,7 +242,6 @@ async def cmd_start(message: types.Message, state: FSMContext):
         logger.error(f"❌ Ошибка в cmd_start: {e}")
         await message.answer("⚠️ Произошла ошибка при загрузке данных. Попробуйте позже.")
 
-
 @dp.message(UserStates.waiting_start)
 async def handle_waiting_start(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
@@ -264,9 +249,9 @@ async def handle_waiting_start(message: types.Message, state: FSMContext):
 
     if text == "🎮 начать квест":
         try:
-            conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+            conn = sqlite3.connect('quest.db')
             cursor = conn.cursor()
-            cursor.execute("UPDATE users SET current_level = 1 WHERE user_id = %s", (user_id,))
+            cursor.execute("UPDATE users SET current_level = 1 WHERE user_id = ?", (user_id,))
             conn.commit()
             conn.close()
 
@@ -281,7 +266,6 @@ async def handle_waiting_start(message: types.Message, state: FSMContext):
             "Пожалуйста, нажмите кнопку '🎮 Начать квест' для начала игры",
             reply_markup=get_start_keyboard()
         )
-
 
 @dp.message(UserStates.playing)
 async def handle_playing(message: types.Message, state: FSMContext):
@@ -299,7 +283,7 @@ async def handle_playing(message: types.Message, state: FSMContext):
             "🎄Короче, Меченый, я тебя спас и в благородство играть не буду: выполнишь для меня пару заданий — и мы в расчёте🎄\n\n"
             "🎄Я пытался сделать игру максимально смешной и интересной, поэтому СЛЕДИ ЗА СЮЖЕТОМ, ЧИТАЙ И ИГРАЙ ВНИМАТЕЛЬНО!🎄\n\n"
             "🎄Самый быстрый и смышленный получит приз!🎄\n\n"
-            "🎄Тебя ждет 7 увлекательных заданий, чтобы добраться до финального подарка.🎄\n\n"
+            "🎄Тебя ждет 10 увлекательных заданий, чтобы добраться до финального подарка.🎄\n\n"
             "🎄Готов проверить свои силы?🎄",
             reply_markup=get_start_keyboard()
         )
@@ -314,16 +298,17 @@ async def handle_playing(message: types.Message, state: FSMContext):
             "• можно начать заново в любой момент\n\n"
             "🔄 Рестарт:\n"
             "кнОпКа '🔄 начать заново' сбросит твой прогресс\n\n",
-            parse_mode=None  # Убираем HTML-парсинг
+            parse_mode=None
         )
         return
 
     if text == "▶️ продолжить":
         try:
-            conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+            conn = sqlite3.connect('quest.db')
             cursor = conn.cursor()
-            cursor.execute("SELECT current_level FROM users WHERE user_id = %s", (user_id,))
-            current_level = cursor.fetchone()[0]
+            cursor.execute("SELECT current_level FROM users WHERE user_id = ?", (user_id,))
+            row = cursor.fetchone()
+            current_level = row[0] if row else 0
             conn.close()
 
             if current_level > 0 and current_level <= len(QUESTIONS):
@@ -338,9 +323,9 @@ async def handle_playing(message: types.Message, state: FSMContext):
 
     # Обработка ответа на задание
     try:
-        conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+        conn = sqlite3.connect('quest.db')
         cursor = conn.cursor()
-        cursor.execute("SELECT current_level, completed, hints_used FROM users WHERE user_id = %s", (user_id,))
+        cursor.execute("SELECT current_level, completed, hints_used FROM users WHERE user_id = ?", (user_id,))
         result = cursor.fetchone()
     except Exception as e:
         logger.error(f"❌ Ошибка при получении данных пользователя: {e}")
@@ -351,7 +336,9 @@ async def handle_playing(message: types.Message, state: FSMContext):
         await message.answer("Пожалуйста, начните с команды /start")
         return
 
-    current_level, completed, hints_used = result
+    current_level = result[0] if result else 0
+    completed = result[1] if result else 0
+    hints_used = result[2] if result else None
 
     if completed:
         await message.answer(
@@ -364,9 +351,9 @@ async def handle_playing(message: types.Message, state: FSMContext):
 
     if current_level == 0:
         try:
-            conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+            conn = sqlite3.connect('quest.db')
             cursor = conn.cursor()
-            cursor.execute("UPDATE users SET current_level = 1 WHERE user_id = %s", (user_id,))
+            cursor.execute("UPDATE users SET current_level = 1 WHERE user_id = ?", (user_id,))
             conn.commit()
             conn.close()
             await message.answer("🎮 Начинаем квест!", reply_markup=get_game_keyboard())
@@ -375,6 +362,10 @@ async def handle_playing(message: types.Message, state: FSMContext):
         except Exception as e:
             logger.error(f"❌ Ошибка при инициализации квеста: {e}")
             await message.answer("⚠️ Произошла ошибка. Попробуйте позже.")
+        return
+
+    if current_level - 1 >= len(QUESTIONS):
+        await message.answer("❌ Квест завершен!", reply_markup=get_completed_keyboard())
         return
 
     current_question = QUESTIONS[current_level - 1]
@@ -393,9 +384,9 @@ async def handle_playing(message: types.Message, state: FSMContext):
 
         if next_level > len(QUESTIONS):
             try:
-                conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+                conn = sqlite3.connect('quest.db')
                 cursor = conn.cursor()
-                cursor.execute("UPDATE users SET completed = TRUE WHERE user_id = %s", (user_id,))
+                cursor.execute("UPDATE users SET completed = 1 WHERE user_id = ?", (user_id,))
                 conn.commit()
                 conn.close()
                 print(f"🏆 Пользователь {user_id} завершил квест!")
@@ -406,9 +397,9 @@ async def handle_playing(message: types.Message, state: FSMContext):
                 await message.answer("⚠️ Произошла ошибка при завершении квеста. Попробуйте позже.")
         else:
             try:
-                conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+                conn = sqlite3.connect('quest.db')
                 cursor = conn.cursor()
-                cursor.execute("UPDATE users SET current_level = %s WHERE user_id = %s", (next_level, user_id))
+                cursor.execute("UPDATE users SET current_level = ? WHERE user_id = ?", (next_level, user_id))
                 conn.commit()
                 conn.close()
                 print(f"✅ Пользователь {user_id} прошел уровень {current_level}, перешел на {next_level}")
@@ -420,9 +411,9 @@ async def handle_playing(message: types.Message, state: FSMContext):
         if current_question.get("hint") and not hint_used_for_level:
             new_hints_used = f"{current_level}" if not hints_used else f"{hints_used},{current_level}"
             try:
-                conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+                conn = sqlite3.connect('quest.db')
                 cursor = conn.cursor()
-                cursor.execute("UPDATE users SET hints_used = %s WHERE user_id = %s", (new_hints_used, user_id))
+                cursor.execute("UPDATE users SET hints_used = ? WHERE user_id = ?", (new_hints_used, user_id))
                 conn.commit()
                 conn.close()
                 print(f"💡 Пользователь {user_id} получил подсказку для уровня {current_level}")
@@ -439,7 +430,6 @@ async def handle_playing(message: types.Message, state: FSMContext):
 
     conn.close()
 
-
 @dp.message(UserStates.fake_roulette)
 async def handle_fake_roulette(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
@@ -447,10 +437,11 @@ async def handle_fake_roulette(message: types.Message, state: FSMContext):
 
     # Получаем текущий уровень
     try:
-        conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+        conn = sqlite3.connect('quest.db')
         cursor = conn.cursor()
-        cursor.execute("SELECT current_level FROM users WHERE user_id = %s", (user_id,))
-        current_level = cursor.fetchone()[0]
+        cursor.execute("SELECT current_level FROM users WHERE user_id = ?", (user_id,))
+        row = cursor.fetchone()
+        current_level = row[0] if row else 0
         conn.close()
     except Exception as e:
         logger.error(f"❌ Ошибка при получении уровня: {e}")
@@ -503,11 +494,11 @@ async def handle_fake_roulette(message: types.Message, state: FSMContext):
     if text == current_question["answer"].lower().strip():
         # Переходим к следующему заданию
         try:
-            conn = psycopg2.connect(DATABASE_URL, sslmode='require')
+            conn = sqlite3.connect('quest.db')
             cursor = conn.cursor()
             next_level = current_level + 1
 
-            cursor.execute("UPDATE users SET current_level = %s WHERE user_id = %s", (next_level, user_id))
+            cursor.execute("UPDATE users SET current_level = ? WHERE user_id = ?", (next_level, user_id))
             conn.commit()
             conn.close()
 
@@ -527,7 +518,6 @@ async def handle_fake_roulette(message: types.Message, state: FSMContext):
         reply_markup=get_fake_roulette_keyboard()
     )
 
-
 @dp.message(UserStates.completed)
 async def handle_completed(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
@@ -544,7 +534,7 @@ async def handle_completed(message: types.Message, state: FSMContext):
             "🎄Короче, Меченый, я тебя спас и в благородство играть не буду: выполнишь для меня пару заданий — и мы в расчёте🎄\n\n"
             "🎄Я пытался сделать игру максимально смешной и интересной, поэтому СЛЕДИ ЗА СЮЖЕТОМ, ЧИТАЙ И ИГРАЙ ВНИМАТЕЛЬНО!🎄\n\n"
             "🎄Самый быстрый и смышленный получит приз!🎄\n\n"
-            "🎄Тебя ждет 7 увлекательных заданий, чтобы добраться до финального подарка.🎄\n\n"
+            "🎄Тебя ждет 10 увлекательных заданий, чтобы добраться до финального подарка.🎄\n\n"
             "🎄Готов проверить свои силы?🎄",
             reply_markup=get_start_keyboard()
         )
@@ -554,7 +544,6 @@ async def handle_completed(message: types.Message, state: FSMContext):
             "Выбери действие:",
             reply_markup=get_completed_keyboard()
         )
-
 
 async def send_question(message: types.Message, state: FSMContext, level_index: int, show_hint=False):
     question = QUESTIONS[level_index]
@@ -595,17 +584,19 @@ async def send_question(message: types.Message, state: FSMContext, level_index: 
         else:
             await message.answer(f"⚠️ Аудиофайл '{audio_path}' не найден.")
 
-
+# Главная функция
 async def main():
     try:
         init_db()
-        print("✅ Бот запущен! Нажмите Ctrl+C чтобы остановить")
+        print("✅ Бот успешно запущен!")
+        print("🔄 Ожидание сообщений от пользователей...")
         print("📁 Проверьте наличие файлов:")
+        print(f"   - Аудио: 'Дорогие детишки.mp3'")
+        print(f"   - Фото: 'yahroma.jpg', 'rebus.jpg', 'maze.jpg', 'elf.jpg', 'pop.jpg'")
         await dp.start_polling(bot)
     except Exception as e:
-        logger.error(f"❌ Критическая ошибка при запуске: {e}")
-        raise
-
+        logger.error(f"❌ Фатальная ошибка: {e}")
+        print(f"❌ Фатальная ошибка: {e}")
 
 if __name__ == "__main__":
     asyncio.run(main())
